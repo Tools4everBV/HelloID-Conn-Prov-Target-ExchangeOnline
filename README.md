@@ -2,7 +2,6 @@
 
 > [!WARNING]
 > **Version 4.0.0 contains breaking changes in the permission references.**
-> - Groups (distribution groups and mail-enabled security groups) are referenced by `ExchangeObjectId` instead of `Guid`.
 > - Shared mailboxes are referenced by `ExternalDirectoryObjectId` instead of `Guid`.
 > - The legacy shared mailbox permissions have been removed. The last version is available in [release v3.5.0](https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-ExchangeOnline/tree/v3.5.0/permissions/sharedMailboxes).
 >
@@ -229,21 +228,21 @@ The field mapping can be imported by using the _fieldMapping.json_ file.
 ## Upgrade notes for v4.0.0
 
 > [!WARNING]
-> **Version 4.0.0 contains breaking changes.** The permission references of groups and shared mailboxes have changed.
+> **Version 4.0.0 contains breaking changes.** The permission references of shared mailboxes have changed.
 
 ### Groups
-Distribution groups and mail-enabled security groups are now referenced by their `ExchangeObjectId` instead of their `Guid`.
+Distribution groups and mail-enabled security groups are now referenced by their `ExchangeObjectId` instead of their `Guid`. For groups both values are the same, so this is not a breaking change: existing entitlements in the business rules keep working.
 
 - Update all group scripts together (`permissions/groups`, `resources/groups`) so that the listing, imports and grant/revoke use the same reference.
 
 ### Shared mailboxes
 Shared mailboxes are now referenced by their `ExternalDirectoryObjectId` (the object id in Entra ID) instead of their `Guid`.
 
+- **Update the business rules.** The permission listing returns the shared mailboxes with the new reference. Existing entitlements in the business rules still have the `Guid` as reference and are seen as different entitlements. Replace them with the new entitlements, otherwise the permission imports cannot link the memberships to these entitlements.
 - The legacy shared mailbox permissions (one entitlement per shared mailbox, with the access rights set in the script) have been removed. The last version is available in [release v3.5.0](https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-ExchangeOnline/tree/v3.5.0/permissions/sharedMailboxes). Do not replace the scripts of an existing legacy permissions tile with the new scripts.
 - Existing sub permissions (dynamic) still have the `Guid` as reference. In the first run after the upgrade they are revoked and granted again with the new reference, so the account loses the permission for a short time.
 
 ### General
-- **Update the business rules (groups and shared mailboxes).** The permission listing returns the groups and shared mailboxes with the new reference. Existing entitlements in the business rules still have the `Guid` as reference and are seen as different entitlements. Replace them with the new entitlements, otherwise the permission imports cannot link the memberships to these entitlements.
 - The account references in the permission imports are returned as plain text values (the `Guid` of the mailbox), so the imported permissions match the accounts.
 - The scripts are tested with the _ExchangeOnlineManagement_ module in Windows PowerShell 5.1 (the HelloID agent).
 
