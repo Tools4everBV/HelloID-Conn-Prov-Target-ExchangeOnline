@@ -7,9 +7,6 @@
 # Enable TLS1.2
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
 
-# Permission definition settings
-$accessRights = @("FullAccess", "SendAs") # Options: FullAccess, SendAs, SendOnBehalf
-
 # PowerShell commands to import
 $commands = @(
     "Add-MailboxPermission"
@@ -18,30 +15,6 @@ $commands = @(
 )
 
 #region functions
-function Test-ExchangePermissionAlreadyGiven {
-    # True when Exchange Online reports that the user already has the permission (grant = success, nothing to do)
-    param(
-        [Parameter(Mandatory)]
-        [object]
-        $ErrorObject
-    )
-    $reason = "$($ErrorObject.CategoryInfo.Reason)"
-    $message = "$($ErrorObject.Exception.Message)"
-    return ($reason -like '*AlreadyExists*' -or $message -like '*already has*' -or $message -like '*already exists*' -or $message -like '*already a member*')
-}
-
-function Test-ExchangePermissionAlreadyRemoved {
-    # True when Exchange Online reports that the user no longer has the permission (revoke = skipped, nothing to do)
-    param(
-        [Parameter(Mandatory)]
-        [object]
-        $ErrorObject
-    )
-    $reason = "$($ErrorObject.CategoryInfo.Reason)"
-    $message = "$($ErrorObject.Exception.Message)"
-    return ($reason -like '*NotFound*' -or $message -like "*doesn't have*" -or $message -like '*does not have*' -or $message -like '*no longer has*' -or $message -like "*isn't a member*")
-}
-
 function Resolve-ExchangeOnlineError {
     [CmdletBinding()]
     param (
@@ -132,7 +105,7 @@ try {
 
     Write-Information "Imported module [$($importModuleSplatParams.Name)]"
     #endregion Import module
-    
+
     #region Retrieving certificate
     $actionMessage = "retrieving certificate"
     $certificate = Get-MSEntraCertificate
@@ -161,127 +134,97 @@ try {
     #endregion Connect to Microsoft Exchange Online
     
     #region Grant Mailbox permission
-    foreach ($accessRight in $accessRights) {
-        switch ($accessRight) {
-            "FullAccess" {
-                #region Grant Full Access to account
-                # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/add-mailboxpermission?view=exchange-ps
-                $actionMessage = "granting [FullAccess] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
+    switch ($actionContext.References.Permission.Permission) {
+        "FullAccess" {
+            #region Grant Full Access to account
+            # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/add-mailboxpermission?view=exchange-ps
+            $actionMessage = "granting [FullAccess] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
 
-                $grantFullAccessPermissionSplatParams = @{
-                    Identity        = $actionContext.References.Permission.id
-                    User            = $actionContext.References.Account
-                    AccessRights    = 'FullAccess'
-                    InheritanceType = 'All'
-                    AutoMapping     = $true
-                    Confirm         = $false
-                    Verbose         = $false
-                    ErrorAction     = "Stop"
-                }
-
-                if (-Not($actionContext.DryRun -eq $true)) {
-                    Write-Information "SplatParams: $($grantFullAccessPermissionSplatParams | ConvertTo-Json)"
-
-                    $alreadyGiven = $false
-                    try {
-                        $null = Add-MailboxPermission @grantFullAccessPermissionSplatParams
-                    }
-                    catch {
-                        if (Test-ExchangePermissionAlreadyGiven -ErrorObject $PSItem) { $alreadyGiven = $true } else { throw }
-                    }
-
-                    if ($alreadyGiven) {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                Message = "Skipped $($actionMessage). Reason: Account already has the permission."
-                                IsError = $false
-                            })
-                    }
-                    else {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                # Action  = "" # Optional
-                                Message = "Granted [FullAccess] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                                IsError = $false
-                            })
-                    }
-                }
-                else {
-                    Write-Warning "DryRun: Would grant [FullAccess] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                }
-                #endregion Grant Full Access to account
+            $grantFullAccessPermissionSplatParams = @{
+                Identity        = $actionContext.References.Permission.id
+                User            = $actionContext.References.Account
+                AccessRights    = 'FullAccess'
+                InheritanceType = 'All'
+                AutoMapping     = $true
+                Confirm         = $false
+                Verbose         = $false
+                ErrorAction     = "Stop"
             }
-            "SendAs" {
-                #region Grant Send As to account
-                # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/add-recipientpermission?view=exchange-ps
-                $actionMessage = "granting [SendAs] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
 
-                $grantSendAsPermissionSplatParams = @{
-                    Identity     = $actionContext.References.Permission.id
-                    Trustee      = $actionContext.References.Account
-                    AccessRights = 'SendAs'
-                    Confirm      = $false
-                    Verbose      = $false
-                    ErrorAction  = "Stop"
-                }
+            if (-Not($actionContext.DryRun -eq $true)) {
+                Write-Information "SplatParams: $($grantFullAccessPermissionSplatParams | ConvertTo-Json)"
 
-                if (-Not($actionContext.DryRun -eq $true)) {
-                    Write-Information "SplatParams: $($grantSendAsPermissionSplatParams | ConvertTo-Json)"
+                $null = Add-MailboxPermission @grantFullAccessPermissionSplatParams
 
-                    $alreadyGiven = $false
-                    try {
-                        $null = Add-RecipientPermission @grantSendAsPermissionSplatParams
-                    }
-                    catch {
-                        if (Test-ExchangePermissionAlreadyGiven -ErrorObject $PSItem) { $alreadyGiven = $true } else { throw }
-                    }
-
-                    if ($alreadyGiven) {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                Message = "Skipped $($actionMessage). Reason: Account already has the permission."
-                                IsError = $false
-                            })
-                    }
-                    else {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                # Action  = "" # Optional
-                                Message = "Granted [SendAs] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                                IsError = $false
-                            })
-                    }
-                }
-                else {
-                    Write-Warning "DryRun: Would grant [SendAs] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                }
-                #endregion Grant Send As to account
+                $outputContext.AuditLogs.Add([PSCustomObject]@{
+                        # Action  = "" # Optional
+                        Message = "Granted [FullAccess] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+                        IsError = $false
+                    })
             }
-            "SendOnBehalf" {
-                #region Grant Send On Behalf to account
-                # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/set-mailbox?view=exchange-ps
-                $actionMessage = "granting [SendOnBehalf] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
-
-                $grantSendOnBehalfPermissionSplatParams = @{
-                    Identity            = $actionContext.References.Permission.id
-                    GrantSendOnBehalfTo = @{add = "$($actionContext.References.Account)" }
-                    Confirm             = $false
-                    Verbose             = $false
-                    ErrorAction         = "Stop"
-                }
-
-                if (-Not($actionContext.DryRun -eq $true)) {
-                    Write-Information "SplatParams: $($grantSendOnBehalfPermissionSplatParams | ConvertTo-Json)"
-
-                    $null = Set-Mailbox @grantSendOnBehalfPermissionSplatParams
-
-                    $outputContext.AuditLogs.Add([PSCustomObject]@{
-                            # Action  = "" # Optional
-                            Message = "Granted [SendOnBehalf] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                            IsError = $false
-                        })
-                }
-                else {
-                    Write-Warning "DryRun: Would grant [SendOnBehalf] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                }
-                #endregion Grant Send On Behalf to account
+            else {
+                Write-Warning "DryRun: Would grant [FullAccess] to mailbox with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
             }
+            #endregion Grant Full Access to account
+        }
+        "SendAs" {
+            #region Grant Send As to account
+            # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/add-recipientpermission?view=exchange-ps
+            $actionMessage = "granting [SendAs] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
+
+            $grantSendAsPermissionSplatParams = @{
+                Identity     = $actionContext.References.Permission.id
+                Trustee      = $actionContext.References.Account
+                AccessRights = 'SendAs'
+                Confirm      = $false
+                Verbose      = $false
+                ErrorAction  = "Stop"
+            }
+
+            if (-Not($actionContext.DryRun -eq $true)) {
+                Write-Information "SplatParams: $($grantSendAsPermissionSplatParams | ConvertTo-Json)"
+
+                $null = Add-RecipientPermission @grantSendAsPermissionSplatParams
+
+                $outputContext.AuditLogs.Add([PSCustomObject]@{
+                        # Action  = "" # Optional
+                        Message = "Granted [SendAs] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+                        IsError = $false
+                    })
+            }
+            else {
+                Write-Warning "DryRun: Would grant [SendAs] to mailbox with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+            }
+            #endregion Grant Send As to account
+        }
+        "SendOnBehalf" {
+            #region Grant Send On Behalf to account
+            # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/set-mailbox?view=exchange-ps
+            $actionMessage = "granting [SendOnBehalf] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
+
+            $grantSendOnBehalfPermissionSplatParams = @{
+                Identity            = $actionContext.References.Permission.id
+                GrantSendOnBehalfTo = @{add = "$($actionContext.References.Account)" }
+                Confirm             = $false
+                Verbose             = $false
+                ErrorAction         = "Stop"
+            }
+
+            if (-Not($actionContext.DryRun -eq $true)) {
+                Write-Information "SplatParams: $($grantSendOnBehalfPermissionSplatParams | ConvertTo-Json)"
+
+                $null = Set-Mailbox @grantSendOnBehalfPermissionSplatParams
+
+                $outputContext.AuditLogs.Add([PSCustomObject]@{
+                        # Action  = "" # Optional
+                        Message = "Granted [SendOnBehalf] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+                        IsError = $false
+                    })
+            }
+            else {
+                Write-Warning "DryRun: Would grant [SendOnBehalf] to mailbox with id [$($actionContext.References.Permission.id)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+            }
+            #endregion Grant Send On Behalf to account
         }
     }
     #endregion Grant Mailbox permission
@@ -310,7 +253,7 @@ catch {
 finally {
     #region Disconnect from Microsoft Exchange Online
     # Docs: https://learn.microsoft.com/en-us/powershell/module/exchange/disconnect-exchangeonline?view=exchange-ps
-    $actionMessage = "disconnecting to Microsoft Exchange Online"
+    $actionMessage = "disconnecting from Microsoft Exchange Online"
 
     $deleteExchangeSessionSplatParams = @{
         Confirm     = $false

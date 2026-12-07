@@ -7,9 +7,6 @@
 # Enable TLS1.2
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
 
-# Permission definition settings
-$accessRights = @("FullAccess", "SendAs") # SendOnBehalf
-
 # PowerShell commands to import
 $commands = @(
     "Remove-MailboxPermission"
@@ -18,30 +15,6 @@ $commands = @(
 )
 
 #region functions
-function Test-ExchangePermissionAlreadyGiven {
-    # True when Exchange Online reports that the user already has the permission (grant = success, nothing to do)
-    param(
-        [Parameter(Mandatory)]
-        [object]
-        $ErrorObject
-    )
-    $reason = "$($ErrorObject.CategoryInfo.Reason)"
-    $message = "$($ErrorObject.Exception.Message)"
-    return ($reason -like '*AlreadyExists*' -or $message -like '*already has*' -or $message -like '*already exists*' -or $message -like '*already a member*')
-}
-
-function Test-ExchangePermissionAlreadyRemoved {
-    # True when Exchange Online reports that the user no longer has the permission (revoke = skipped, nothing to do)
-    param(
-        [Parameter(Mandatory)]
-        [object]
-        $ErrorObject
-    )
-    $reason = "$($ErrorObject.CategoryInfo.Reason)"
-    $message = "$($ErrorObject.Exception.Message)"
-    return ($reason -like '*NotFound*' -or $message -like "*doesn't have*" -or $message -like '*does not have*' -or $message -like '*no longer has*' -or $message -like "*isn't a member*")
-}
-
 function Resolve-ExchangeOnlineError {
     [CmdletBinding()]
     param (
@@ -161,260 +134,96 @@ try {
     #endregion Connect to Microsoft Exchange Online
     
     #region Revoke Mailbox permission
-    foreach ($accessRight in $accessRights) {
-        switch ($accessRight) {
-            "FullAccess" {
-                #region Revoke Full Access from account
-                try {
-                    # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/remove-mailboxpermission?view=exchange-ps
-                    $actionMessage = "revoking [FullAccess] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
+    switch ($actionContext.References.Permission.Permission) {
+        "FullAccess" {
+            #region Revoke Full Access from account
+            # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/remove-mailboxpermission?view=exchange-ps
+            $actionMessage = "revoking [FullAccess] from mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
 
-                    $revokeFullAccessPermissionSplatParams = @{
-                        Identity        = $actionContext.References.Permission.id
-                        User            = $actionContext.References.Account
-                        AccessRights    = 'FullAccess'
-                        InheritanceType = 'All'
-                        Confirm         = $false
-                        Verbose         = $false
-                        ErrorAction     = "Stop"
-                    }
-
-                    if (-Not($actionContext.DryRun -eq $true)) {
-                        Write-Information "SplatParams: $($revokeFullAccessPermissionSplatParams | ConvertTo-Json)"
-
-                        $null = Remove-MailboxPermission @revokeFullAccessPermissionSplatParams
-
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                # Action  = "" # Optional
-                                Message = "Revoked [FullAccess] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                                IsError = $false
-                            })
-                    }
-                    else {
-                        Write-Warning "DryRun: Would revoke [FullAccess] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                    }
-                }
-                catch {
-                    $ex = $PSItem
-                    if ($($ex.Exception.GetType().FullName -eq 'Microsoft.PowerShell.Commands.HttpResponseException') -or
-                        $($ex.Exception.GetType().FullName -eq 'System.Net.WebException')) {
-                        $errorObj = Resolve-ExchangeOnlineError -ErrorObject $ex
-                        $auditMessage = "Error $($actionMessage). Error: $($errorObj.FriendlyMessage)"
-                        $warningMessage = "Error at Line [$($errorObj.ScriptLineNumber)]: $($errorObj.Line). Error: $($errorObj.ErrorDetails)"
-                    }
-                    else {
-                        $auditMessage = "Error $($actionMessage). Error: $($ex.Exception.Message)"
-                        $warningMessage = "Error at Line [$($ex.InvocationInfo.ScriptLineNumber)]: $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)"
-                    }
-        
-                    # Check if user/account no longer exists
-                    if (
-                        ($ex.Exception.Message -like "*Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException*" -or 
-                        $ex.Exception.Message -like "*wasn't found*" -or 
-                        $ex.Exception.Message -like "*couldn't be found*" -or 
-                        $ex.Exception.Message -like "*couldn't find object*") -and 
-                        ($warningMessage -like "*$($actionContext.References.Account)*" -or 
-                        $ex.Exception.Message -like "*$($actionContext.References.Account)*")
-                    ) {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                Message = "Skipped $($actionMessage). Reason: User no longer exists."
-                                IsError = $false
-                            })
-                    }
-                    # Check if mailbox/permission object no longer exists
-                    elseif (
-                        ($ex.Exception.Message -like "*Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException*" -or 
-                        $ex.Exception.Message -like "*wasn't found*" -or 
-                        $ex.Exception.Message -like "*couldn't be found*" -or 
-                        $ex.Exception.Message -like "*couldn't find object*") -and 
-                        ($warningMessage -like "*$($actionContext.References.Permission.id)*" -or 
-                        $ex.Exception.Message -like "*$($actionContext.References.Permission.id)*")
-                    ) {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                Message = "Skipped $($actionMessage). Reason: Mailbox no longer exists."
-                                IsError = $false
-                            })
-                    }
-                    elseif (Test-ExchangePermissionAlreadyRemoved -ErrorObject $ex) {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                Message = "Skipped $($actionMessage). Reason: Account no longer has the permission."
-                                IsError = $false
-                            })
-                    }
-                    else {
-                        Write-Warning $warningMessage
-                        throw $auditMessage
-                    }
-                }
-                #endregion Revoke Full Access from account
+            $revokeFullAccessPermissionSplatParams = @{
+                Identity        = $actionContext.References.Permission.id
+                User            = $actionContext.References.Account
+                AccessRights    = 'FullAccess'
+                InheritanceType = 'All'
+                Confirm         = $false
+                Verbose         = $false
+                ErrorAction     = "Stop"
             }
-            "SendAs" {
-                #region Revoke Send As from account
-                try {
-                    # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/remove-recipientpermission?view=exchange-ps
-                    $actionMessage = "revoking [SendAs] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
 
-                    $revokeSendAsPermissionSplatParams = @{
-                        Identity     = $actionContext.References.Permission.id
-                        Trustee      = $actionContext.References.Account
-                        AccessRights = 'SendAs'
-                        Confirm      = $false
-                        Verbose      = $false
-                        ErrorAction  = "Stop"
-                    }
+            if (-Not($actionContext.DryRun -eq $true)) {
+                Write-Information "SplatParams: $($revokeFullAccessPermissionSplatParams | ConvertTo-Json)"
 
-                    if (-Not($actionContext.DryRun -eq $true)) {
-                        Write-Information "SplatParams: $($revokeSendAsPermissionSplatParams | ConvertTo-Json)"
+                $null = Remove-MailboxPermission @revokeFullAccessPermissionSplatParams
 
-                        $null = Remove-RecipientPermission @revokeSendAsPermissionSplatParams
-
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                # Action  = "" # Optional
-                                Message = "Revoked [SendAs] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                                IsError = $false
-                            })
-                    }
-                    else {
-                        Write-Warning "DryRun: Would revoke [SendAs] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                    }
-                }
-                catch {
-                    $ex = $PSItem
-                    if ($($ex.Exception.GetType().FullName -eq 'Microsoft.PowerShell.Commands.HttpResponseException') -or
-                        $($ex.Exception.GetType().FullName -eq 'System.Net.WebException')) {
-                        $errorObj = Resolve-ExchangeOnlineError -ErrorObject $ex
-                        $auditMessage = "Error $($actionMessage). Error: $($errorObj.FriendlyMessage)"
-                        $warningMessage = "Error at Line [$($errorObj.ScriptLineNumber)]: $($errorObj.Line). Error: $($errorObj.ErrorDetails)"
-                    }
-                    else {
-                        $auditMessage = "Error $($actionMessage). Error: $($ex.Exception.Message)"
-                        $warningMessage = "Error at Line [$($ex.InvocationInfo.ScriptLineNumber)]: $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)"
-                    }
-        
-                    # Check if user/account no longer exists
-                    if (
-                        ($ex.Exception.Message -like "*Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException*" -or 
-                        $ex.Exception.Message -like "*wasn't found*" -or 
-                        $ex.Exception.Message -like "*couldn't be found*" -or 
-                        $ex.Exception.Message -like "*couldn't find object*") -and 
-                        ($warningMessage -like "*$($actionContext.References.Account)*" -or 
-                        $ex.Exception.Message -like "*$($actionContext.References.Account)*")
-                    ) {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                Message = "Skipped $($actionMessage). Reason: User no longer exists."
-                                IsError = $false
-                            })
-                    }
-                    # Check if mailbox/permission object no longer exists
-                    elseif (
-                        ($ex.Exception.Message -like "*Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException*" -or 
-                        $ex.Exception.Message -like "*wasn't found*" -or 
-                        $ex.Exception.Message -like "*couldn't be found*" -or 
-                        $ex.Exception.Message -like "*couldn't find object*") -and 
-                        ($warningMessage -like "*$($actionContext.References.Permission.id)*" -or 
-                        $ex.Exception.Message -like "*$($actionContext.References.Permission.id)*")
-                    ) {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                Message = "Skipped $($actionMessage). Reason: Mailbox no longer exists."
-                                IsError = $false
-                            })
-                    }
-                    elseif (Test-ExchangePermissionAlreadyRemoved -ErrorObject $ex) {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                Message = "Skipped $($actionMessage). Reason: Account no longer has the permission."
-                                IsError = $false
-                            })
-                    }
-                    else {
-                        Write-Warning $warningMessage
-                        throw $auditMessage
-                    }
-                }
-                #endregion Revoke Send As from account
+                $outputContext.AuditLogs.Add([PSCustomObject]@{
+                        # Action  = "" # Optional
+                        Message = "Revoked [FullAccess] from mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+                        IsError = $false
+                    })
             }
-            "SendOnBehalf" {
-                #region Revoke Send On Behalf from account
-                try {
-                    # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/set-mailbox?view=exchange-ps
-                    $actionMessage = "revoking [SendOnBehalf] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
-
-                    $revokeSendOnBehalfPermissionSplatParams = @{
-                        Identity            = $actionContext.References.Permission.id
-                        GrantSendOnBehalfTo = @{remove = "$($actionContext.References.Account)" }
-                        Confirm             = $false
-                        Verbose             = $false
-                        ErrorAction         = "Stop"
-                    }
-
-                    if (-Not($actionContext.DryRun -eq $true)) {
-                        Write-Information "SplatParams: $($revokeSendOnBehalfPermissionSplatParams | ConvertTo-Json)"
-
-                        $null = Set-Mailbox @revokeSendOnBehalfPermissionSplatParams
-
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                # Action  = "" # Optional
-                                Message = "Revoked [SendOnBehalf] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                                IsError = $false
-                            })
-                    }
-                    else {
-                        Write-Warning "DryRun: Would revoke [SendOnBehalf] to mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
-                    }
-                }
-                catch {
-                    $ex = $PSItem
-                    if ($($ex.Exception.GetType().FullName -eq 'Microsoft.PowerShell.Commands.HttpResponseException') -or
-                        $($ex.Exception.GetType().FullName -eq 'System.Net.WebException')) {
-                        $errorObj = Resolve-ExchangeOnlineError -ErrorObject $ex
-                        $auditMessage = "Error $($actionMessage). Error: $($errorObj.FriendlyMessage)"
-                        $warningMessage = "Error at Line [$($errorObj.ScriptLineNumber)]: $($errorObj.Line). Error: $($errorObj.ErrorDetails)"
-                    }
-                    else {
-                        $auditMessage = "Error $($actionMessage). Error: $($ex.Exception.Message)"
-                        $warningMessage = "Error at Line [$($ex.InvocationInfo.ScriptLineNumber)]: $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)"
-                    }
-        
-                    # Check if user/account no longer exists
-                    if (
-                        ($ex.Exception.Message -like "*Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException*" -or 
-                        $ex.Exception.Message -like "*wasn't found*" -or 
-                        $ex.Exception.Message -like "*couldn't be found*" -or 
-                        $ex.Exception.Message -like "*couldn't find object*") -and 
-                        ($warningMessage -like "*$($actionContext.References.Account)*" -or 
-                        $ex.Exception.Message -like "*$($actionContext.References.Account)*")
-                    ) {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                Message = "Skipped $($actionMessage). Reason: User no longer exists."
-                                IsError = $false
-                            })
-                    }
-                    # Check if mailbox/permission object no longer exists
-                    elseif (
-                        ($ex.Exception.Message -like "*Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException*" -or 
-                        $ex.Exception.Message -like "*wasn't found*" -or 
-                        $ex.Exception.Message -like "*couldn't be found*" -or 
-                        $ex.Exception.Message -like "*couldn't find object*") -and 
-                        ($warningMessage -like "*$($actionContext.References.Permission.id)*" -or 
-                        $ex.Exception.Message -like "*$($actionContext.References.Permission.id)*")
-                    ) {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                Message = "Skipped $($actionMessage). Reason: Mailbox no longer exists."
-                                IsError = $false
-                            })
-                    }
-                    elseif (Test-ExchangePermissionAlreadyRemoved -ErrorObject $ex) {
-                        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                                Message = "Skipped $($actionMessage). Reason: Account no longer has the permission."
-                                IsError = $false
-                            })
-                    }
-                    else {
-                        Write-Warning $warningMessage
-                        throw $auditMessage
-                    }
-                }
-                #endregion Revoke Send On Behalf from account
+            else {
+                Write-Warning "DryRun: Would revoke [FullAccess] from mailbox with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
             }
+            #endregion Revoke Full Access from account
+        }
+        "SendAs" {
+            #region Revoke Send As from account
+            # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/remove-recipientpermission?view=exchange-ps
+            $actionMessage = "revoking [SendAs] from mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
+
+            $revokeSendAsPermissionSplatParams = @{
+                Identity     = $actionContext.References.Permission.id
+                Trustee      = $actionContext.References.Account
+                AccessRights = 'SendAs'
+                Confirm      = $false
+                Verbose      = $false
+                ErrorAction  = "Stop"
+            }
+
+            if (-Not($actionContext.DryRun -eq $true)) {
+                Write-Information "SplatParams: $($revokeSendAsPermissionSplatParams | ConvertTo-Json)"
+
+                $null = Remove-RecipientPermission @revokeSendAsPermissionSplatParams
+
+                $outputContext.AuditLogs.Add([PSCustomObject]@{
+                        # Action  = "" # Optional
+                        Message = "Revoked [SendAs] from mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+                        IsError = $false
+                    })
+            }
+            else {
+                Write-Warning "DryRun: Would revoke [SendAs] from mailbox with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+            }
+            #endregion Revoke Send As from account
+        }
+        "SendOnBehalf" {
+            #region Revoke Send On Behalf from account
+            # Microsoft docs: https://learn.microsoft.com/en-us/powershell/module/exchange/set-mailbox?view=exchange-ps
+            $actionMessage = "revoking [SendOnBehalf] from mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)"
+
+            $revokeSendOnBehalfPermissionSplatParams = @{
+                Identity            = $actionContext.References.Permission.id
+                GrantSendOnBehalfTo = @{remove = "$($actionContext.References.Account)" }
+                Confirm             = $false
+                Verbose             = $false
+                ErrorAction         = "Stop"
+            }
+
+            if (-Not($actionContext.DryRun -eq $true)) {
+                Write-Information "SplatParams: $($revokeSendOnBehalfPermissionSplatParams | ConvertTo-Json)"
+
+                $null = Set-Mailbox @revokeSendOnBehalfPermissionSplatParams
+
+                $outputContext.AuditLogs.Add([PSCustomObject]@{
+                        # Action  = "" # Optional
+                        Message = "Revoked [SendOnBehalf] from mailbox [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+                        IsError = $false
+                    })
+            }
+            else {
+                Write-Warning "DryRun: Would revoke [SendOnBehalf] from mailbox with id [$($actionContext.References.Permission.id)] from account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+            }
+            #endregion Revoke Send On Behalf from account
         }
     }
     #endregion Revoke Mailbox permission
@@ -432,18 +241,47 @@ catch {
         $warningMessage = "Error at Line [$($ex.InvocationInfo.ScriptLineNumber)]: $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)"
     }
 
-    Write-Warning $warningMessage
+    # Check if user/account no longer exists
+    if (
+        ($ex.Exception.Message -like "*Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException*" -or 
+        $ex.Exception.Message -like "*wasn't found*" -or 
+        $ex.Exception.Message -like "*couldn't be found*" -or 
+        $ex.Exception.Message -like "*couldn't find object*") -and 
+        ($warningMessage -like "*$($actionContext.References.Account)*" -or 
+        $ex.Exception.Message -like "*$($actionContext.References.Account)*")
+    ) {
+        $outputContext.AuditLogs.Add([PSCustomObject]@{
+                Message = "Skipped $($actionMessage). Reason: User no longer exists."
+                IsError = $false
+            })
+    }
+    # Check if mailbox/permission object no longer exists
+    elseif (
+        ($ex.Exception.Message -like "*Microsoft.Exchange.Configuration.Tasks.ManagementObjectNotFoundException*" -or 
+        $ex.Exception.Message -like "*wasn't found*" -or 
+        $ex.Exception.Message -like "*couldn't be found*" -or 
+        $ex.Exception.Message -like "*couldn't find object*") -and 
+        ($warningMessage -like "*$($actionContext.References.Permission.id)*" -or 
+        $ex.Exception.Message -like "*$($actionContext.References.Permission.id)*")
+    ) {
+        $outputContext.AuditLogs.Add([PSCustomObject]@{
+                Message = "Skipped $($actionMessage). Reason: Mailbox no longer exists."
+                IsError = $false
+            })
+    }
+    else {
+        Write-Warning $warningMessage
 
-    $outputContext.AuditLogs.Add([PSCustomObject]@{
-            # Action  = "" # Optional
-            Message = $auditMessage
-            IsError = $true
-        })
+        $outputContext.AuditLogs.Add([PSCustomObject]@{
+                Message = $auditMessage
+                IsError = $true
+            })
+    }
 }
 finally {
     #region Disconnect from Microsoft Exchange Online
     # Docs: https://learn.microsoft.com/en-us/powershell/module/exchange/disconnect-exchangeonline?view=exchange-ps
-    $actionMessage = "disconnecting to Microsoft Exchange Online"
+    $actionMessage = "disconnecting from Microsoft Exchange Online"
 
     $deleteExchangeSessionSplatParams = @{
         Confirm     = $false

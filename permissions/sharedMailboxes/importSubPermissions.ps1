@@ -4,9 +4,12 @@
 # PowerShell V2
 #################################################
 
-# Configure, must be the same as the values used in retrieve permissions
-$permissionReference = 'smb'
-$permissionDisplayName = 'Shared Mailbox'
+# Configure dynamically based on permission data returned from EXO
+$permissionMetadataByType = @{
+    FullAccess   = @{ Reference = 'FullAccess'; DisplayName = 'Full Access Mailbox' }
+    SendAs       = @{ Reference = 'SendAs'; DisplayName = 'Send As Mailbox' }
+    SendOnBehalf = @{ Reference = 'SendOnBehalf'; DisplayName = 'Send On Behalf Mailbox' }
+}
 
 # Define source filter for Exchange Online shared mailboxes
 # Option 1 (default): use custom attributes
@@ -97,7 +100,7 @@ function Get-MSEntraCertificate {
 #endregion functions
 
 try {
-    Write-Information 'Starting Exchange Online permission entitlement import for shared mailboxes'
+    Write-Information 'Starting Exchange Online permission entitlement import for shared mailboxes (separate entitlements)'
 
     $actionMessage = 'importing module [ExchangeOnlineManagement]'
 
@@ -149,7 +152,7 @@ try {
     $userMailboxesUpnGrouped = $userMailboxes | Group-Object -Property 'UserPrincipalName' -AsHashTable -AsString
     $userMailboxesGuidGrouped = $userMailboxes | Group-Object -Property 'Guid' -AsHashTable -AsString
     $userMailboxesNameGrouped = $userMailboxes | Group-Object -Property 'Name' -AsHashTable -AsString
-    Write-Information "Successfully queried [$(@($userMailboxes | Where-Object { $null -ne $_ }).Count)] user mailboxes"
+    Write-Information "Successfully queried [$($userMailboxes.count)] user mailboxes"
 
     # Cleanup for memory
     $userMailboxes = $null
@@ -164,9 +167,9 @@ try {
         ErrorAction          = 'Stop'
     }
 
-    $sharedMailboxes = Get-EXOMailbox @getSharedMailboxesParams | Select-Object -Property (@('DisplayName', 'Name', 'Guid', 'UserPrincipalName', 'GrantSendOnBehalfTo', $filterField) | Select-Object -Unique)
+    $sharedMailboxes = Get-EXOMailbox @getSharedMailboxesParams | Select-Object -Property (@('DisplayName', 'Name', 'Guid', 'ExternalDirectoryObjectId', 'UserPrincipalName', 'GrantSendOnBehalfTo', $filterField) | Select-Object -Unique)
 
-    Write-Information "Successfully queried [$(@($sharedMailboxes | Where-Object { $null -ne $_ }).Count)] shared mailboxes"
+    Write-Information "Successfully queried [$($sharedMailboxes.count)] shared mailboxes"
     
     # Filter shared mailboxes with the matching filter criteria
     if ($filterField -eq 'DisplayName') {
@@ -176,14 +179,34 @@ try {
         $sharedMailboxes = $sharedMailboxes | Where-Object { $_.$filterField -eq $filterValue }
     }
     
-    Write-Information "Successfully queried [$(@($sharedMailboxes | Where-Object { $null -ne $_ }).Count)] shared mailboxes matching filter [$filterField = $filterValue]"
-
-
+    Write-Information "Successfully queried [$($sharedMailboxes.count)] shared mailboxes matching filter [$filterField = $filterValue]"
+  
+    # Query all Send As permissions once
+    $actionMessage = "getting all recipient permissions from Microsoft Exchange Online"
+    $getAllRecipientPermissionsParams = @{
+        ResultSize   = 'Unlimited'
+        AccessRights = 'SendAs'
+        ErrorAction  = 'Stop'
+    }
+    $allSendAsPermissions = Get-EXORecipientPermission @getAllRecipientPermissionsParams | Where-Object { $_.AccessControlType -eq 'Allow' } | Select-Object Identity, Trustee
+    $allSendAsPermissionsGrouped = $allSendAsPermissions | Group-Object -Property 'Identity' -AsHashTable -AsString
+    Write-Information "Successfully queried [$($allSendAsPermissions.count)] recipient permissions (SendAs)"
+    # Cleanup for memory
+    $allSendAsPermissions = $null
 
     $actionMessage = 'querying mailbox permissions'
     
     foreach ($sharedMailbox in $sharedMailboxes) {
-        # Get FullAccess permissions for this shared mailbox
+        # Make sure the displayname has a value of max 100 char
+        if (-not([string]::IsNullOrEmpty($sharedMailbox.DisplayName))) {
+            $displayName = $sharedMailbox.DisplayName.Substring(0, [System.Math]::Min(100, $sharedMailbox.DisplayName.Length))
+        }
+        else {
+            $displayName = $sharedMailbox.Guid
+        }
+
+        #region Full Access Permission
+        $fullAccessMetadata = $permissionMetadataByType['FullAccess']
         $getFullAccessPermissionsParams = @{
             Identity    = $sharedMailbox.Guid
             ResultSize  = 'Unlimited'
@@ -202,79 +225,80 @@ try {
         
         $numberOfAccounts = $fullAccessUsers.Count
         $numberOfFullAccess += $numberOfAccounts
-        
+
         $permission = @{
             PermissionReference      = @{
-                Reference = $permissionReference
+                Reference = $fullAccessMetadata.Reference
             }
-            DisplayName              = "Permission - $permissionDisplayName"
+            DisplayName              = "Permission - $($fullAccessMetadata.DisplayName)"
             SubPermissionReference   = @{
-                Id = "FullAccess-$($sharedMailbox.Guid)"
+                Id         = $sharedMailbox.ExternalDirectoryObjectId
+                Permission = 'FullAccess'
             }
-            SubPermissionDisplayName = "FullAccess-$($sharedMailbox.DisplayName)"
+            SubPermissionDisplayName = "$displayName - Full Access"
         }
         
-        # Batch permissions based on the amount of account references,
-        # to make sure the output objects are not above the limit
+        # Batch permissions based on the amount of account references
         $accountsBatchSize = 500
         if ($numberOfAccounts -gt 0) {
             $batches = 0..($numberOfAccounts - 1) | Group-Object { [math]::Floor($_ / $accountsBatchSize) }
             foreach ($batch in $batches) {
                 # Every chunk is its own object: the same object is not reused for the next chunk
                 $chunk = $permission.Clone()
-                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { @($fullAccessUsers[$_]) })
+                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { [string]$fullAccessUsers[$_] })
                 Write-Output $chunk
             }
         }
+        #endregion Full Access Permission
 
-        # Get SendAs permissions for this shared mailbox
+        #region Send As Permission
+        $sendAsMetadata = $permissionMetadataByType['SendAs']
         $sendAsUsers = @()
-        # Query per shared mailbox on the Guid (not on the name): shared mailboxes with the same name must not get each other's permissions
-        $actionMessage = "getting SendAs permissions for shared mailbox with id [$($sharedMailbox.Guid)] from Microsoft Exchange Online"
-        $getSendAsPermissionsParams = @{
-            Identity    = $sharedMailbox.Guid
-            ResultSize  = 'Unlimited'
-            ErrorAction = 'Stop'
-        }
-        $sendAsPermissions = @(Get-EXORecipientPermission @getSendAsPermissionsParams | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.AccessRights -contains 'SendAs' } | Select-Object Trustee)
-        if ($sendAsPermissions.Count -gt 0) {
+        $sendAsPermissions = $allSendAsPermissionsGrouped[$sharedMailbox.Name]
+        if ($null -ne $sendAsPermissions) {
             foreach ($record in $sendAsPermissions) {
                 $sendAsUser = $userMailboxesUpnGrouped[$record.Trustee].Guid
                 if ($sendAsUser) { $sendAsUsers += $sendAsUser }
             }
         }
-
+        
         $numberOfAccounts = $sendAsUsers.Count
         $numberOfSendAs += $numberOfAccounts
 
         $permission = @{
             PermissionReference      = @{
-                Reference = $permissionReference
+                Reference = $sendAsMetadata.Reference
             }
-            DisplayName              = "Permission - $permissionDisplayName"
+            DisplayName              = "Permission - $($sendAsMetadata.DisplayName)"
             SubPermissionReference   = @{
-                Id = "SendAs-$($sharedMailbox.Guid)"
+                Id         = $sharedMailbox.ExternalDirectoryObjectId
+                Permission = 'SendAs'
             }
-            SubPermissionDisplayName = "SendAs-$($sharedMailbox.DisplayName)"
+            SubPermissionDisplayName = "$displayName - Send As"
         }
-
+        
+        # Batch permissions based on the amount of account references
+        $accountsBatchSize = 500
         if ($numberOfAccounts -gt 0) {
             $batches = 0..($numberOfAccounts - 1) | Group-Object { [math]::Floor($_ / $accountsBatchSize) }
             foreach ($batch in $batches) {
                 # Every chunk is its own object: the same object is not reused for the next chunk
                 $chunk = $permission.Clone()
-                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { @($sendAsUsers[$_]) })
+                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { [string]$sendAsUsers[$_] })
                 Write-Output $chunk
             }
         }
+        #endregion Send As Permission
 
-        # Get SendOnBehalf permissions for this shared mailbox
+        #region Send On Behalf Permission
+        $sendOnBehalfMetadata = $permissionMetadataByType['SendOnBehalf']
         $sendOnBehalfUsers = @()
         if ($null -ne $sharedMailbox.GrantSendOnBehalfTo -and $sharedMailbox.GrantSendOnBehalfTo.Count -gt 0) {
             foreach ($trustee in $sharedMailbox.GrantSendOnBehalfTo) {
                 $sendOnBehalfUser = $null
                 $trusteeValue = [string]$trustee
 
+                # GrantSendOnBehalfTo can contain different identity formats (UPN, GUID, Name)
                 $trusteeMailbox = $userMailboxesUpnGrouped[$trusteeValue]
                 if (-not $trusteeMailbox) {
                     $trusteeMailbox = $userMailboxesGuidGrouped[$trusteeValue]
@@ -288,50 +312,43 @@ try {
                 }
 
                 if (-not $sendOnBehalfUser) {
-                    # Not silent: a trustee that cannot be resolved is logged, other errors stop the import (no incomplete list)
-                    try {
-                        $resolvedTrustee = Get-EXOMailbox -Identity $trusteeValue -RecipientTypeDetails UserMailbox -ErrorAction Stop | Select-Object -First 1 -Property Guid
-                        if ($resolvedTrustee.Guid) {
-                            $sendOnBehalfUser = $resolvedTrustee.Guid
-                        }
-                    }
-                    catch {
-                        if ($_.Exception.Message -like "*couldn't be found*" -or $_.Exception.Message -like "*wasn't found*" -or $_.CategoryInfo.Reason -eq 'ManagementObjectNotFoundException') {
-                            Write-Warning "SendOnBehalf trustee [$trusteeValue] of shared mailbox [$($sharedMailbox.Guid)] could not be resolved to a user mailbox and is skipped."
-                        }
-                        else {
-                            throw
-                        }
+                    $resolvedGuid = Get-EXOMailbox -Identity $trusteeValue -RecipientTypeDetails UserMailbox -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Guid
+                    if ($resolvedGuid) {
+                        $sendOnBehalfUser = [string]$resolvedGuid
                     }
                 }
 
                 if ($sendOnBehalfUser) { $sendOnBehalfUsers += $sendOnBehalfUser }
             }
         }
-
+        
         $numberOfAccounts = $sendOnBehalfUsers.Count
         $numberOfSendOnBehalf += $numberOfAccounts
 
         $permission = @{
             PermissionReference      = @{
-                Reference = $permissionReference
+                Reference = $sendOnBehalfMetadata.Reference
             }
-            DisplayName              = "Permission - $permissionDisplayName"
+            DisplayName              = "Permission - $($sendOnBehalfMetadata.DisplayName)"
             SubPermissionReference   = @{
-                Id = "SendOnBehalf-$($sharedMailbox.Guid)"
+                Id         = $sharedMailbox.ExternalDirectoryObjectId
+                Permission = 'SendOnBehalf'
             }
-            SubPermissionDisplayName = "SendOnBehalf-$($sharedMailbox.DisplayName)"
+            SubPermissionDisplayName = "$displayName - Send On Behalf"
         }
-
+        
+        # Batch permissions based on the amount of account references
+        $accountsBatchSize = 500
         if ($numberOfAccounts -gt 0) {
             $batches = 0..($numberOfAccounts - 1) | Group-Object { [math]::Floor($_ / $accountsBatchSize) }
             foreach ($batch in $batches) {
                 # Every chunk is its own object: the same object is not reused for the next chunk
                 $chunk = $permission.Clone()
-                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { @($sendOnBehalfUsers[$_]) })
+                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { [string]$sendOnBehalfUsers[$_] })
                 Write-Output $chunk
             }
         }
+        #endregion Send On Behalf Permission
     }
 
     Write-Information "Target permission import for shared mailboxes completed. Full Access: [$numberOfFullAccess] | Send As: [$numberOfSendAs] | Send on Behalf: [$numberOfSendOnBehalf]"

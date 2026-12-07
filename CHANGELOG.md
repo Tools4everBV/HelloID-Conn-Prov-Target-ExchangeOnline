@@ -2,25 +2,31 @@
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com), and this project adheres to [Semantic Versioning](https://semver.org).
 
-## [4.0.0] - 26-11-2026
+## [4.0.0] - 07-12-2026
 
 ### Breaking changes
-- **Distribution groups and mail-enabled security groups are now referenced by `ExchangeObjectId` instead of `Guid`.** This applies to the permission listing (`permissions/groups/permissions.ps1`), the imports and the dynamic sub permissions. In practice both values are the same, so existing entitlements keep working: `grantPermission.ps1`, `revokePermission.ps1` and the sub permissions accept both values (`Identity` takes either). See the README for the upgrade notes.
-- Shared mailbox SendAs permissions in `importSubPermissions.ps1` are now retrieved per shared mailbox on the `Guid`, instead of one query grouped on the mailbox name.
+- **Distribution groups and mail-enabled security groups are now referenced by `ExchangeObjectId` instead of `Guid`.** This applies to the permission listing (`permissions/groups/permissions.ps1`), the imports and the dynamic sub permissions. Existing entitlements in the business rules still have the `Guid` as reference: replace them with the new entitlements. See the upgrade notes in the README.
+- **Shared mailboxes are now referenced by `ExternalDirectoryObjectId` instead of `Guid`.** This applies to the permission listing, the imports and the dynamic sub permissions (`permissions/sharedMailboxes`). Existing entitlements in the business rules still have the `Guid` as reference: replace them with the new entitlements. Existing sub permissions are revoked and granted again with the new reference in the first run after the upgrade. See the upgrade notes in the README.
+
+### Removed
+- The legacy shared mailbox permissions (one entitlement per shared mailbox, with the access rights set in the script) have been removed. The last version is available in [release v3.5.0](https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-ExchangeOnline/tree/v3.5.0/permissions/sharedMailboxes). The shared mailbox permissions with separate entitlements for Full Access, Send As and Send on Behalf moved from `permissions/sharedMailboxes (new separate entitlements)` to `permissions/sharedMailboxes`.
 
 ### Fixed
 - Permission imports with more than 500 accounts per permission: every chunk is now its own object. Before, all chunks contained the accounts of the last chunk (`importPermission.ps1` and `importSubPermissions.ps1` for groups and shared mailboxes).
-- Shared mailbox import of SendAs: shared mailboxes with the same name no longer receive each other's permissions.
-- Shared mailbox import of SendOnBehalf: a trustee that cannot be resolved is logged with a warning instead of silently skipped; other errors stop the import, so there is no incomplete list. Replaced `Get-Mailbox` (not imported) with `Get-EXOMailbox`.
+- The account references in the permission imports are returned as plain text values (the `Guid` of the mailbox). Before, a `Guid` object was returned (`Guid` and `value`), so the imported permissions did not match the accounts.
+- Shared mailbox `importSubPermissions.ps1` returned the `ExternalDirectoryObjectId` as account reference instead of the mailbox `Guid`, so the imported sub permissions did not match the accounts.
+- Shared mailbox `importSubPermissions.ps1`: the filter field (default `CustomAttribute2`) was not retrieved from Exchange, so the default filter never matched and nothing was imported. The filter field is now requested and selected.
 - Mail-enabled security groups (`permissions/groups/permissions.ps1`) and distribution groups in `resources/groups` are retrieved with `ResultSize Unlimited` (the default is 1000).
 - `permissions/groups/importPermission.ps1`: `$commands` was not defined, which is now fixed.
-- Granting a shared mailbox permission (FullAccess, SendAs) that the account already has is a success (skipped); revoking a permission that is already gone is skipped.
 - Resources (`resources/groups`, `resources/sharedMailboxes`): a half created object (the attributes were not set) is recovered in the next run via its e-mail address, instead of failing on "already exists".
 - Error messages in the audit log are readable (`message Error code: code`) instead of raw JSON (`Resolve-ExchangeOnlineError` parsed the wrong object).
 - The same error parsing fix is applied to the out of office permission scripts.
 - Counts in log lines are correct for a single object in Windows PowerShell 5.1.
-- `importSubPermissions.ps1` for shared mailboxes (both variants): the filter field (default `CustomAttribute2`) was not retrieved from Exchange, so the default filter never matched and nothing was imported. The filter field is now requested and selected.
-- README fully updated: features, lifecycle actions (imports, sub permissions, out of office, regional configuration, new separate entitlements), module requirements (Windows PowerShell 5.1, install for all users), certificate-based authentication, correlation and the used commands.
+
+### Changed
+- `importPermission.ps1` for groups and shared mailboxes no longer returns `DisplayName` and `Description`: the name of the entitlement comes from the permission listing (`permissions.ps1`). The `importSubPermissions.ps1` scripts still return the display names, because there is no listing for sub permissions.
+- README fully updated: breaking change warning, upgrade notes for v4.0.0, features, lifecycle actions (imports, sub permissions, out of office, regional configuration), module requirements (Windows PowerShell 5.1, install for all users), certificate-based authentication, correlation and the used commands.
+- README explains why certificate-based authentication is required, with the security advantages over a client secret and best practices ([#27](https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-ExchangeOnline/issues/27)).
 
 ## [3.5.0] - 09-11-2026
 

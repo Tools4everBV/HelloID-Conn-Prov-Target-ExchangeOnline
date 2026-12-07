@@ -202,7 +202,7 @@ try {
             foreach ($batch in $batches) {
                 # Every chunk is its own object: the same object is not reused for the next chunk
                 $chunk = $permission.Clone()
-                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { @($distributionGroupMembers[$_]) })
+                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { [string]$distributionGroupMembers[$_] })
                 Write-Output $chunk
             }
         }

@@ -129,7 +129,7 @@ try {
     $actionMessage = "querying Microsoft Exchange Online Shared Mailboxes"
     
     $getMicrosoftExchangeOnlineSharedMailboxesSplatParams = @{
-        Properties           = @("Guid", "DisplayName")
+        Properties           = @("Guid", "ExternalDirectoryObjectId", "DisplayName")
         RecipientTypeDetails = "SharedMailbox"
         ResultSize           = "Unlimited"
         Verbose              = $false
@@ -138,22 +138,41 @@ try {
 
     $getMicrosoftExchangeOnlineSharedMailboxesResponse = $null
     $getMicrosoftExchangeOnlineSharedMailboxesResponse = Get-EXORecipient @getMicrosoftExchangeOnlineSharedMailboxesSplatParams
-    $microsoftExchangeOnlineSharedMailboxes = $getMicrosoftExchangeOnlineSharedMailboxesResponse | Select-Object Guid, DisplayName
+    $microsoftExchangeOnlineSharedMailboxes = $getMicrosoftExchangeOnlineSharedMailboxesResponse | Select-Object Guid, ExternalDirectoryObjectId, DisplayName
 
     Write-Information "Queried Microsoft Exchange Online Shared Mailboxes. Result count: $(($microsoftExchangeOnlineSharedMailboxes | Measure-Object).Count)"
     #endregion Get Shared Mailboxes
 
     #region Send results to HelloID
     $microsoftExchangeOnlineSharedMailboxes | ForEach-Object {
-        # Shorten DisplayName to max. 100 chars
+        # Shorten DisplayName to max. 100 chars (83 because ' - Send on Behalf' is 17 char)
         $displayName = "Shared Mailbox - $($_.DisplayName)"
-        $displayName = $displayName.substring(0, [System.Math]::Min(100, $displayName.Length))
+        $displayName = $displayName.substring(0, [System.Math]::Min(83, $displayName.Length))
 
         $outputContext.Permissions.Add(
             @{
-                displayName    = $displayName
+                displayName    = $displayName + ' - Full Access'
                 identification = @{
-                    Id = $_.Guid
+                    Id         = $_.ExternalDirectoryObjectId
+                    Permission = "FullAccess"
+                }
+            }
+        )
+        $outputContext.Permissions.Add(
+            @{
+                displayName    = $displayName + ' - Send As'
+                identification = @{
+                    Id         = $_.ExternalDirectoryObjectId
+                    Permission = "SendAs"
+                }
+            }
+        )
+        $outputContext.Permissions.Add(
+            @{
+                displayName    = $displayName + ' - Send on Behalf'
+                identification = @{
+                    Id         = $_.ExternalDirectoryObjectId
+                    Permission = "SendOnBehalf"
                 }
             }
         )
@@ -184,7 +203,7 @@ catch {
 finally {
     #region Disconnect from Microsoft Exchange Online
     # Docs: https://learn.microsoft.com/en-us/powershell/module/exchange/disconnect-exchangeonline?view=exchange-ps
-    $actionMessage = "disconnecting to Microsoft Exchange Online"
+    $actionMessage = "disconnecting from Microsoft Exchange Online"
 
     $deleteExchangeSessionSplatParams = @{
         Confirm     = $false
