@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com), and this project adheres to [Semantic Versioning](https://semver.org).
 
+## [4.0.1] - 07-12-2026
+
+### Changed
+- Documentation: the change of distribution groups and mail-enabled security groups from `Guid` to `ExchangeObjectId` (v4.0.0) is not a breaking change. For groups both values are the same, so existing entitlements in the business rules keep working. Only the shared mailbox entitlements must be replaced in the business rules.
+- README: groups removed from the breaking change warning; the note to update the business rules now only applies to shared mailboxes.
+
 ## [4.0.0] - 07-12-2026
 
 ### Breaking changes
