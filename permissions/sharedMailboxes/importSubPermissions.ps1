@@ -219,12 +219,11 @@ try {
         Select-Object User
         
         foreach ($record in $fullAccessPermissions) {
-            $fullAccessUser = $userMailboxesUpnGrouped[$record.User].Guid
+            [string]$fullAccessUser = $userMailboxesUpnGrouped[$record.User].Guid
             if ($fullAccessUser) { $fullAccessUsers += $fullAccessUser }
         }
         
-        $numberOfAccounts = $fullAccessUsers.Count
-        $numberOfFullAccess += $numberOfAccounts
+        $numberOfFullAccess += $fullAccessUsers.Count
 
         $permission = @{
             PermissionReference      = @{
@@ -238,16 +237,13 @@ try {
             SubPermissionDisplayName = "$displayName - Full Access"
         }
         
-        # Batch permissions based on the amount of account references
-        $accountsBatchSize = 500
-        if ($numberOfAccounts -gt 0) {
-            $batches = 0..($numberOfAccounts - 1) | Group-Object { [math]::Floor($_ / $accountsBatchSize) }
-            foreach ($batch in $batches) {
-                # Every chunk is its own object: the same object is not reused for the next chunk
-                $chunk = $permission.Clone()
-                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { [string]$fullAccessUsers[$_] })
-                Write-Output $chunk
-            }
+        # The code below splits a list of permission members into batches of 500
+        # Each batch is assigned to $permission.AccountReferences and the permission object will be returned to HelloID for each batch
+        # Ensure batching is based on the number of account references to prevent exceeding the maximum limit of 500 account references per batch
+        $batchSize = 500
+        for ($i = 0; $i -lt ($fullAccessUsers | Measure-Object).Count; $i += $batchSize) {
+            $permission.AccountReferences = $fullAccessUsers[$i..([Math]::Min($i + $batchSize - 1, $fullAccessUsers.Count - 1))]
+            Write-Output $permission
         }
         #endregion Full Access Permission
 
@@ -257,13 +253,12 @@ try {
         $sendAsPermissions = $allSendAsPermissionsGrouped[$sharedMailbox.Name]
         if ($null -ne $sendAsPermissions) {
             foreach ($record in $sendAsPermissions) {
-                $sendAsUser = $userMailboxesUpnGrouped[$record.Trustee].Guid
+                [string]$sendAsUser = $userMailboxesUpnGrouped[$record.Trustee].Guid
                 if ($sendAsUser) { $sendAsUsers += $sendAsUser }
             }
         }
         
-        $numberOfAccounts = $sendAsUsers.Count
-        $numberOfSendAs += $numberOfAccounts
+        $numberOfSendAs += $sendAsUsers.Count
 
         $permission = @{
             PermissionReference      = @{
@@ -277,16 +272,13 @@ try {
             SubPermissionDisplayName = "$displayName - Send As"
         }
         
-        # Batch permissions based on the amount of account references
-        $accountsBatchSize = 500
-        if ($numberOfAccounts -gt 0) {
-            $batches = 0..($numberOfAccounts - 1) | Group-Object { [math]::Floor($_ / $accountsBatchSize) }
-            foreach ($batch in $batches) {
-                # Every chunk is its own object: the same object is not reused for the next chunk
-                $chunk = $permission.Clone()
-                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { [string]$sendAsUsers[$_] })
-                Write-Output $chunk
-            }
+        # The code below splits a list of permission members into batches of 500
+        # Each batch is assigned to $permission.AccountReferences and the permission object will be returned to HelloID for each batch
+        # Ensure batching is based on the number of account references to prevent exceeding the maximum limit of 500 account references per batch
+        $batchSize = 500
+        for ($i = 0; $i -lt ($sendAsUsers | Measure-Object).Count; $i += $batchSize) {
+            $permission.AccountReferences = $sendAsUsers[$i..([Math]::Min($i + $batchSize - 1, $sendAsUsers.Count - 1))]
+            Write-Output $permission
         }
         #endregion Send As Permission
 
@@ -295,7 +287,7 @@ try {
         $sendOnBehalfUsers = @()
         if ($null -ne $sharedMailbox.GrantSendOnBehalfTo -and $sharedMailbox.GrantSendOnBehalfTo.Count -gt 0) {
             foreach ($trustee in $sharedMailbox.GrantSendOnBehalfTo) {
-                $sendOnBehalfUser = $null
+                [string]$sendOnBehalfUser = $null
                 $trusteeValue = [string]$trustee
 
                 # GrantSendOnBehalfTo can contain different identity formats (UPN, GUID, Name)
@@ -308,7 +300,7 @@ try {
                 }
 
                 if ($trusteeMailbox) {
-                    $sendOnBehalfUser = $trusteeMailbox.Guid
+                    [string]$sendOnBehalfUser = $trusteeMailbox.Guid
                 }
 
                 if (-not $sendOnBehalfUser) {
@@ -322,8 +314,7 @@ try {
             }
         }
         
-        $numberOfAccounts = $sendOnBehalfUsers.Count
-        $numberOfSendOnBehalf += $numberOfAccounts
+        $numberOfSendOnBehalf += $sendOnBehalfUsers.Count
 
         $permission = @{
             PermissionReference      = @{
@@ -337,16 +328,13 @@ try {
             SubPermissionDisplayName = "$displayName - Send On Behalf"
         }
         
-        # Batch permissions based on the amount of account references
-        $accountsBatchSize = 500
-        if ($numberOfAccounts -gt 0) {
-            $batches = 0..($numberOfAccounts - 1) | Group-Object { [math]::Floor($_ / $accountsBatchSize) }
-            foreach ($batch in $batches) {
-                # Every chunk is its own object: the same object is not reused for the next chunk
-                $chunk = $permission.Clone()
-                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { [string]$sendOnBehalfUsers[$_] })
-                Write-Output $chunk
-            }
+        # The code below splits a list of permission members into batches of 500
+        # Each batch is assigned to $permission.AccountReferences and the permission object will be returned to HelloID for each batch
+        # Ensure batching is based on the number of account references to prevent exceeding the maximum limit of 500 account references per batch
+        $batchSize = 500
+        for ($i = 0; $i -lt ($sendOnBehalfUsers | Measure-Object).Count; $i += $batchSize) {
+            $permission.AccountReferences = $sendOnBehalfUsers[$i..([Math]::Min($i + $batchSize - 1, $sendOnBehalfUsers.Count - 1))]
+            Write-Output $permission
         }
         #endregion Send On Behalf Permission
     }

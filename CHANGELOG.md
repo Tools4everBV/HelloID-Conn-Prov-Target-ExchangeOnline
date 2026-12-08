@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com), and this project adheres to [Semantic Versioning](https://semver.org).
 
+## [4.0.2] - 08-12-2026
+
+### Changed
+- Permission imports (`importPermission.ps1` and `importSubPermissions.ps1` for groups and shared mailboxes): the account references are converted to text directly when they are collected (`[string]` on the variable, `[string[]]` on the list for groups), instead of in a separate conversion step afterwards. The result is the same: the account references are still returned as plain text values.
+
 ## [4.0.1] - 07-12-2026
 
 ### Changed
