@@ -140,26 +140,20 @@ try {
         }
         $groupMemberResponse = Get-DistributionGroupMember @getDistributionGroupMembersParams
         $userMailboxGroupMembers = $groupMemberResponse | Where-Object { $_.RecipientTypeDetails -eq 'UserMailbox' }
-        $distributionGroupMembers = @()
-        $distributionGroupMembers = @(($userMailboxGroupMembers).guid | Where-Object { $null -ne $_ })
+        [string[]]$distributionGroupMembers = @(($userMailboxGroupMembers).guid | Where-Object { $null -ne $_ })
         
-        $numberOfAccounts = $distributionGroupMembers.Count
         $permission = @{
             PermissionReference = @{
                 Id = $distributionGroup.ExchangeObjectId
             }
         }
-        # Batch permissions based on the amount of account references, 
-        # to make sure the output objects are not above the limit
-        $accountsBatchSize = 500
-        if ($numberOfAccounts -gt 0) {
-            $batches = 0..($numberOfAccounts - 1) | Group-Object { [math]::Floor($_ / $accountsBatchSize ) }
-            foreach ($batch in $batches) {
-                # Every chunk is its own object: the same object is not reused for the next chunk
-                $chunk = $permission.Clone()
-                $chunk.AccountReferences = [array]($batch.Group | ForEach-Object { [string]$distributionGroupMembers[$_] })
-                Write-Output $chunk
-            }
+        # The code below splits a list of permission members into batches of 500
+        # Each batch is assigned to $permission.AccountReferences and the permission object will be returned to HelloID for each batch
+        # Ensure batching is based on the number of account references to prevent exceeding the maximum limit of 500 account references per batch
+        $batchSize = 500
+        for ($i = 0; $i -lt ($distributionGroupMembers | Measure-Object).Count; $i += $batchSize) {
+            $permission.AccountReferences = $distributionGroupMembers[$i..([Math]::Min($i + $batchSize - 1, $distributionGroupMembers.Count - 1))]
+            Write-Output $permission
         }
     }
     Write-Information 'Target permission import for distribution groups is completed'
